@@ -3,6 +3,10 @@ import type { TableObj } from "./types.js";
 export interface MergeOptions {
   /** 若給定則覆寫自動推算的 headerRowCount */
   headerRowCount?: number;
+  /** 若給定與 tables 等長的來源名稱陣列，會在最前面加上「來源檔案」欄 */
+  sourceNames?: string[];
+  /** 自訂來源欄標題（預設「來源檔案」） */
+  sourceColumnHeader?: string;
 }
 
 export interface MergeResult {
@@ -35,6 +39,16 @@ export function mergeTables(tables: TableObj[], options: MergeOptions = {}): Mer
     throw new Error("mergeTables 至少需要兩張表格");
   }
 
+  if (!tables[0]?.data || tables[0].data.length === 0) {
+    throw new Error("合併失敗：第 1 張來源表沒有任何資料列");
+  }
+
+  if (options.sourceNames && options.sourceNames.length !== tables.length) {
+    throw new Error(
+      `sourceNames 長度（${options.sourceNames.length}）必須與 tables 數量（${tables.length}）一致`
+    );
+  }
+
   // 硬性檢查：colCount 必須一致
   const firstColCount = tables[0]?.colCount;
   const colMismatch = tables.filter((t, i) => i > 0 && t?.colCount !== firstColCount);
@@ -64,6 +78,12 @@ export function mergeTables(tables: TableObj[], options: MergeOptions = {}): Mer
     );
   }
 
+  if (tables[0].data.length < headerRowCount) {
+    warnings.push(
+      `第 1 張來源表只有 ${tables[0].data.length} 列，少於合併基準的 headerRowCount（${headerRowCount}），後續表的資料列可能落入標題區。`
+    );
+  }
+
   // 軟性檢查：header 文字一致性（以第 1 張為基準比對前 headerRowCount 列）
   if (headerRowCount > 0) {
     const ref = JSON.stringify(tables[0].data.slice(0, headerRowCount));
@@ -81,16 +101,19 @@ export function mergeTables(tables: TableObj[], options: MergeOptions = {}): Mer
 
   const mergedData: string[][] = [];
   const sourceBoundaries: number[] = [];
+  const boundarySourceNames: string[] = [];
 
   tables.forEach((t, idx) => {
     if (!t || !t.data || t.data.length === 0) return;
 
     if (idx === 0) {
       sourceBoundaries.push(mergedData.length);
+      if (options.sourceNames) boundarySourceNames.push(options.sourceNames[idx]);
       for (const row of t.data) mergedData.push([...row]);
     } else {
       if (headerRowCount < t.data.length) {
         sourceBoundaries.push(mergedData.length);
+        if (options.sourceNames) boundarySourceNames.push(options.sourceNames[idx]);
         for (let r = headerRowCount; r < t.data.length; r++) {
           mergedData.push([...t.data[r]]);
         }
@@ -102,10 +125,21 @@ export function mergeTables(tables: TableObj[], options: MergeOptions = {}): Mer
     throw new Error("合併失敗：所有來源表都沒有可合併的資料");
   }
 
-  const colCount = mergedData.reduce((max, r) => Math.max(max, r.length), 0);
+  const baseColCount = mergedData.reduce((max, r) => Math.max(max, r.length), 0);
   mergedData.forEach((r) => {
-    for (let i = 0; i < colCount; i++) if (r[i] === undefined) r[i] = "";
+    for (let i = 0; i < baseColCount; i++) if (r[i] === undefined) r[i] = "";
   });
+
+  if (options.sourceNames) {
+    const colHeader = options.sourceColumnHeader ?? "來源檔案";
+    let src = -1;
+    mergedData.forEach((row, r) => {
+      if (sourceBoundaries[src + 1] === r) src++;
+      row.unshift(r < headerRowCount ? colHeader : boundarySourceNames[src] ?? "");
+    });
+  }
+
+  const colCount = mergedData.reduce((max, r) => Math.max(max, r.length), 0);
 
   return {
     table: {

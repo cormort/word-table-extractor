@@ -1,5 +1,7 @@
 export interface TableObj {
   tableIndex: number;
+  /** 表格上方擷取到的標題或說明段落（若有） */
+  title?: string;
   rowCount: number;
   colCount: number;
   headerRowCount: number;
@@ -10,6 +12,7 @@ export interface TableObj {
 
 export interface ExtractResult {
   fileName: string;
+  filePath?: string;
   tableCount: number;
   tables: TableObj[];
 }

@@ -1,3 +1,5 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import type { TableObj } from "./types.js";
 
 // ===== CSV =====
@@ -10,15 +12,21 @@ function csvEscape(value: unknown): string {
   return s;
 }
 
+export interface CsvOptions {
+  /** 是否加上 UTF-8 BOM（\uFEFF），讓 Excel 開啟中文不亂碼 */
+  includeBom?: boolean;
+}
+
 /**
  * 把表格資料轉成 CSV 文字。
  *   - 用 CRLF 行尾（Excel 友善）
  *   - 含逗號 / 雙引號 / 換行的欄位以雙引號包覆並 escape
- *   - 不含 BOM；呼叫端可視需求自行加上
+ *   - 預設不含 BOM；可設 includeBom: true 加上 \uFEFF
  */
-export function tableToCsv(table: TableObj): string {
+export function tableToCsv(table: TableObj, options: CsvOptions = {}): string {
   if (!table || !table.data) return "";
-  return table.data.map((row) => row.map(csvEscape).join(",")).join("\r\n");
+  const body = table.data.map((row) => row.map(csvEscape).join(",")).join("\r\n");
+  return options.includeBom ? "\uFEFF" + body : body;
 }
 
 // ===== Markdown =====
@@ -56,7 +64,47 @@ export function tableToMarkdown(table: TableObj): string {
   lines.push("| " + headerCells.map(mdEscape).join(" | ") + " |");
   lines.push("|" + headerCells.map(() => " --- ").join("|") + "|");
   for (let r = hrc; r < data.length; r++) {
-    lines.push("| " + (data[r] || []).map(mdEscape).join(" | ") + " |");
+    const row = Array.from({ length: cols }, (_, c) => data[r]?.[c] ?? "");
+    lines.push("| " + row.map(mdEscape).join(" | ") + " |");
   }
   return lines.join("\n") + "\n";
+}
+
+// ===== File Export =====
+
+export type ExportFormat = "csv" | "markdown" | "json";
+
+export interface ExportFileOptions {
+  format?: ExportFormat;
+  /** CSV 是否加上 UTF-8 BOM（寫檔預設 true，方便 Excel 直接開啟） */
+  includeBom?: boolean;
+}
+
+export async function exportTableToFile(
+  table: TableObj,
+  outputPath: string,
+  options: ExportFileOptions = {}
+): Promise<{ outputPath: string; format: ExportFormat; bytes: number }> {
+  const abs = path.resolve(outputPath);
+  const ext = path.extname(abs).toLowerCase();
+  const format: ExportFormat =
+    options.format ??
+    (ext === ".csv" ? "csv" : ext === ".md" || ext === ".markdown" ? "markdown" : "json");
+
+  let content: string;
+  if (format === "csv") {
+    content = tableToCsv(table, { includeBom: options.includeBom ?? true });
+  } else if (format === "markdown") {
+    content = tableToMarkdown(table);
+  } else {
+    content = JSON.stringify(table, null, 2) + "\n";
+  }
+
+  await fs.mkdir(path.dirname(abs), { recursive: true });
+  await fs.writeFile(abs, content, "utf8");
+  return {
+    outputPath: abs,
+    format,
+    bytes: Buffer.byteLength(content, "utf8"),
+  };
 }

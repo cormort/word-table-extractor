@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Word 表格提取與多檔合併工具 (V7.0 全面優化)</title>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.7.1/mammoth.browser.min.js"></script>
-  <script src="https://unpkg.com/html-docx-js@0.3.1/dist/html-docx.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/html-docx-js@0.3.1/dist/html-docx.js" crossorigin="anonymous"></script>
 
   <style>
     body {
@@ -33,6 +33,7 @@
       background-color: #ffffff; border-radius: 12px; cursor: pointer;
     }
     #drop-zone.drag-over { border-color: #3b82f6; background-color: #eff6ff; }
+    #drop-zone > * { pointer-events: none; }
     #drop-zone p { font-size: 16px; color: #475569; font-weight: 500; margin: 0 0 8px 0; }
     #drop-zone .hint { font-size: 13px; color: #94a3b8; }
 
@@ -106,7 +107,7 @@
     .table-overflow { overflow-x: auto; padding: 16px; }
     .table-overflow table {
       width: 100%; border-collapse: collapse; font-size: 13px; color: #334155;
-      table-layout: fixed;
+      table-layout: auto;
     }
     .table-overflow th, .table-overflow td {
       border: 1px solid #cbd5e1; padding: 8px 12px; text-align: center; vertical-align: middle;
@@ -154,9 +155,46 @@
       border-radius: 12px; background: #f59e0b; color: white;
       font-size: 12px; font-weight: 700; flex-shrink: 0;
     }
-    .merge-item-info { display: flex; flex-direction: column; }
+    .merge-order-controls {
+      display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+    }
+    .merge-order-btn {
+      width: 22px; height: 22px; padding: 0; border: 1px solid #cbd5e1;
+      border-radius: 4px; background: #fff; color: #475569; cursor: pointer;
+      font-size: 10px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .merge-order-btn:hover { background: #e2e8f0; color: #0f172a; }
+    .merge-item-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
     .merge-item-title { font-weight: 600; color: #1e293b; font-size: 14px; }
     .merge-item-desc { font-size: 13px; color: #64748b; }
+    .merge-item-preview {
+      font-size: 12px; color: #475569; margin-top: 2px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .table-search-bar {
+      display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+      background: #f8fafc; border-bottom: 1px solid #e2e8f0;
+    }
+    .table-search-input {
+      flex: 1; max-width: 320px; padding: 5px 10px; border: 1px solid #cbd5e1;
+      border-radius: 6px; font-size: 13px; color: #334155;
+    }
+    .table-search-input:focus { outline: none; border-color: #3b82f6; }
+    .table-search-count { font-size: 12px; color: #64748b; }
+    .table-title-badge {
+      font-size: 12px; font-weight: 500; color: #4338ca; background: #e0e7ff;
+      padding: 2px 8px; border-radius: 999px; max-width: 360px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    td[contenteditable="true"], th[contenteditable="true"] {
+      background-color: #fffbeb; cursor: text;
+    }
+    td[contenteditable="true"]:focus, th[contenteditable="true"]:focus {
+      outline: 2px solid #3b82f6; background-color: #ffffff;
+    }
+    .col-delete-header {
+      background-color: #fef2f2 !important; color: #991b1b; font-size: 11px;
+    }
 
     /* Toast */
     #toast-container {
@@ -265,9 +303,10 @@
 
     // ============ State ============
     const state = {
-      files: [],           // [{ fileId, fileName, tables: [...] }]
+      files: [],           // [{ fileId, fileName, isMerged?, tables: [...] }]
       fileCounter: 0,
-      undoStacks: {},      // { "fileId:tableIdx": [previousData, ...] }
+      mergeCounter: 0,
+      undoStacks: {},      // { "fileId:tableIdx": [{ data, sourceBoundaries }, ...] }
       mergeOrder: [],      // [{ fileId, tableIdx }, ...] 合併中心的勾選順序
     };
 
@@ -286,19 +325,55 @@
       state.mergeOrder = state.mergeOrder.filter(o => mergeOrderKey(o.fileId, o.tableIdx) !== key);
     }
 
+    function moveInMergeOrder(fileId, tableIdx, delta) {
+      const key = mergeOrderKey(fileId, tableIdx);
+      const idx = state.mergeOrder.findIndex(o => mergeOrderKey(o.fileId, o.tableIdx) === key);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= state.mergeOrder.length) return;
+      [state.mergeOrder[idx], state.mergeOrder[target]] = [state.mergeOrder[target], state.mergeOrder[idx]];
+      updateOrderBadges();
+      updateMergeHeaderInfo();
+    }
+
     function clearMergeOrder() { state.mergeOrder = []; }
 
     function updateOrderBadges() {
-      document.querySelectorAll('.merge-order-badge').forEach(b => b.remove());
+      document.querySelectorAll('.merge-order-controls').forEach(b => b.remove());
       state.mergeOrder.forEach((item, idx) => {
         const cb = document.querySelector(
           `.modal-merge-cb[data-file-id="${item.fileId}"][data-table-idx="${item.tableIdx}"]`
         );
         if (!cb) return;
+        const wrap = document.createElement('span');
+        wrap.className = 'merge-order-controls';
+
         const badge = document.createElement('span');
         badge.className = 'merge-order-badge';
         badge.textContent = idx + 1;
-        cb.insertAdjacentElement('afterend', badge);
+        wrap.appendChild(badge);
+
+        if (state.mergeOrder.length > 1) {
+          const upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 'merge-order-btn';
+          upBtn.textContent = '▲';
+          upBtn.title = '上移合併順序';
+          upBtn.dataset.action = 'move-merge-up';
+          upBtn.dataset.fileId = item.fileId;
+          upBtn.dataset.tableIdx = item.tableIdx;
+
+          const downBtn = document.createElement('button');
+          downBtn.type = 'button';
+          downBtn.className = 'merge-order-btn';
+          downBtn.textContent = '▼';
+          downBtn.title = '下移合併順序';
+          downBtn.dataset.action = 'move-merge-down';
+          downBtn.dataset.fileId = item.fileId;
+          downBtn.dataset.tableIdx = item.tableIdx;
+
+          wrap.append(upBtn, downBtn);
+        }
+        cb.insertAdjacentElement('afterend', wrap);
       });
     }
 
@@ -363,14 +438,25 @@
         const okBtn = modal.querySelector('[data-confirm-ok]');
         const cancelBtn = modal.querySelector('[data-confirm-cancel]');
 
+        const onKeyDown = (e) => {
+          if (e.key === 'Escape') cleanup(false);
+        };
+        const onBackdropClick = (e) => {
+          if (e.target === modal) cleanup(false);
+        };
+
         const cleanup = (result) => {
           modal.classList.add('hidden');
           okBtn.onclick = null;
           cancelBtn.onclick = null;
+          modal.removeEventListener('click', onBackdropClick);
+          document.removeEventListener('keydown', onKeyDown);
           resolve(result);
         };
         okBtn.onclick = () => cleanup(true);
         cancelBtn.onclick = () => cleanup(false);
+        modal.addEventListener('click', onBackdropClick);
+        document.addEventListener('keydown', onKeyDown);
       });
     }
 
@@ -415,29 +501,54 @@
       });
     }
 
+    function normalizeCellText(text) {
+      return String(text || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function extractCellText(cell) {
+      if (!cell.querySelector('table')) return normalizeCellText(cell.textContent);
+      const clone = cell.cloneNode(true);
+      clone.querySelectorAll('table').forEach(nested => nested.remove());
+      return normalizeCellText(clone.textContent);
+    }
+
+    function extractContextHeading(tableEl) {
+      let prev = tableEl.previousElementSibling;
+      let steps = 0;
+      while (prev && steps < 3) {
+        if (prev.tagName === 'TABLE') break;
+        const text = normalizeCellText(prev.textContent);
+        if (text) return text.length > 80 ? text.slice(0, 80) + '…' : text;
+        prev = prev.previousElementSibling;
+        steps++;
+      }
+      return '';
+    }
+
     function parseHtmlToData(htmlContent, fileName, fileId) {
       const doc = new DOMParser().parseFromString(htmlContent, 'text/html');
       const htmlTables = doc.querySelectorAll('table');
       const fileObj = { fileId, fileName, tables: [] };
 
       htmlTables.forEach((tableEl, index) => {
-        const rows = tableEl.querySelectorAll('tr');
+        // 只取本層的列/格，巢狀表格另外當成一張表解析
+        const rows = tableEl.querySelectorAll(':scope > tr, :scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr');
         const grid = [];
         let autoHeaderRowCount = 0;
         let headerStreak = true;
 
         rows.forEach((row, rIdx) => {
           if (!grid[rIdx]) grid[rIdx] = [];
-          const cells = row.querySelectorAll('th, td');
+          const cells = row.querySelectorAll(':scope > th, :scope > td');
           let hasTh = false;
           let cIdx = 0;
 
           cells.forEach(cell => {
             if (cell.tagName === 'TH') hasTh = true;
             while (grid[rIdx][cIdx] !== undefined) cIdx++;
-            const rowspan = parseInt(cell.getAttribute('rowspan')) || 1;
-            const colspan = parseInt(cell.getAttribute('colspan')) || 1;
-            const cleanText = (cell.textContent || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+            const rowspan = Math.max(1, parseInt(cell.getAttribute('rowspan'), 10) || 1);
+            const colspan = Math.max(1, parseInt(cell.getAttribute('colspan'), 10) || 1);
+            const cleanText = extractCellText(cell);
             for (let r = 0; r < rowspan; r++) {
               for (let c = 0; c < colspan; c++) {
                 if (!grid[rIdx + r]) grid[rIdx + r] = [];
@@ -468,11 +579,11 @@
         let structuralEnd = 0;
         for (let rIdx = 0; rIdx < rows.length; rIdx++) {
           if (rIdx > structuralEnd) break;
-          const cells = rows[rIdx].querySelectorAll('th, td');
+          const cells = rows[rIdx].querySelectorAll(':scope > th, :scope > td');
           let hasColspan = false;
           cells.forEach(cell => {
-            const rs = parseInt(cell.getAttribute('rowspan')) || 1;
-            const cs = parseInt(cell.getAttribute('colspan')) || 1;
+            const rs = Math.max(1, parseInt(cell.getAttribute('rowspan'), 10) || 1);
+            const cs = Math.max(1, parseInt(cell.getAttribute('colspan'), 10) || 1);
             if (cs > 1) hasColspan = true;
             const extent = rIdx + rs - 1;
             if (extent > structuralEnd) structuralEnd = extent;
@@ -486,13 +597,16 @@
         if (autoHeaderRowCount === 0) autoHeaderRowCount = 1;
         if (autoHeaderRowCount >= rowsJson.length) autoHeaderRowCount = 1;
 
-        fileObj.tables.push({
-          tableIndex: index + 1,
+        const title = extractContextHeading(tableEl);
+        const tableObj = {
+          tableIndex: fileObj.tables.length + 1,
           rowCount: rowsJson.length,
           colCount,
           data: rowsJson,
           headerRowCount: autoHeaderRowCount,
-        });
+        };
+        if (title) tableObj.title = title;
+        fileObj.tables.push(tableObj);
       });
 
       return fileObj;
@@ -571,6 +685,13 @@
       if (!isEditMode) {
         titleSpan.textContent = `表格 ${tableObj.tableIndex} (共 ${tableObj.rowCount} 列, ${tableObj.colCount} 欄)`;
         leftDiv.appendChild(titleSpan);
+        if (tableObj.title) {
+          const badge = document.createElement('span');
+          badge.className = 'table-title-badge';
+          badge.textContent = tableObj.title;
+          badge.title = tableObj.title;
+          leftDiv.appendChild(badge);
+        }
 
         // 標題列數調整（個別表格可覆寫自動偵測結果）
         const hrcWrap = document.createElement('label');
@@ -597,6 +718,8 @@
           rightDiv.appendChild(makeBtn('↩️ 復原', 'btn-secondary', 'undo-delete', fileObj.fileId, tableIdx));
         }
         rightDiv.appendChild(makeBtn('🛠️ 編輯', 'btn-warning', 'edit-mode', fileObj.fileId, tableIdx));
+        rightDiv.appendChild(makeBtn('📋 複製 TSV', 'btn-secondary', 'copy-tsv', fileObj.fileId, tableIdx));
+        rightDiv.appendChild(makeBtn('📋 複製 MD', 'btn-secondary', 'copy-md', fileObj.fileId, tableIdx));
         rightDiv.appendChild(makeBtn('JSON', 'btn-secondary', 'export-json', fileObj.fileId, tableIdx));
         rightDiv.appendChild(makeBtn('📊 CSV', 'btn-secondary', 'export-csv', fileObj.fileId, tableIdx));
         rightDiv.appendChild(makeBtn('📝 MD', 'btn-secondary', 'export-md', fileObj.fileId, tableIdx));
@@ -605,23 +728,45 @@
       } else {
         titleSpan.style.color = '#ef4444';
         titleSpan.style.fontWeight = 'bold';
-        titleSpan.textContent = '⚠️ 編輯模式中（請勾選要刪除的列）';
+        titleSpan.textContent = '⚠️ 編輯模式（可直接修改儲存格，或勾選刪除列/欄）';
         leftDiv.appendChild(titleSpan);
 
-        rightDiv.appendChild(makeBtn('🗑️ 刪除選取列', 'btn-danger', 'delete-rows', fileObj.fileId, tableIdx));
+        const undoKey = `${fileObj.fileId}:${tableIdx}`;
+        if ((state.undoStacks[undoKey]?.length || 0) > 0) {
+          rightDiv.appendChild(makeBtn('↩️ 復原', 'btn-secondary', 'undo-delete', fileObj.fileId, tableIdx));
+        }
+        rightDiv.appendChild(makeBtn('🧹 清理空白/重複列', 'btn-secondary', 'clean-rows', fileObj.fileId, tableIdx));
+        rightDiv.appendChild(makeBtn('🗑️ 刪選取列', 'btn-danger', 'delete-rows', fileObj.fileId, tableIdx));
+        rightDiv.appendChild(makeBtn('🗑️ 刪選取欄', 'btn-danger', 'delete-cols', fileObj.fileId, tableIdx));
         rightDiv.appendChild(makeBtn('💾 完成', 'btn-success', 'exit-edit', fileObj.fileId, tableIdx));
       }
 
       tableHeader.append(leftDiv, rightDiv);
+      cardEl.appendChild(tableHeader);
+
+      if (!isEditMode && tableObj.data.length > headerRowCount) {
+        const searchBar = document.createElement('div');
+        searchBar.className = 'table-search-bar';
+        const searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.className = 'table-search-input';
+        searchInput.placeholder = '🔍 篩選資料列（輸入關鍵字）...';
+        searchInput.dataset.action = 'filter-table';
+        searchInput.dataset.fileId = fileObj.fileId;
+        searchInput.dataset.tableIdx = tableIdx;
+        const countSpan = document.createElement('span');
+        countSpan.className = 'table-search-count';
+        searchBar.append(searchInput, countSpan);
+        cardEl.appendChild(searchBar);
+      }
 
       const tableOverflow = document.createElement('div');
       tableOverflow.className = 'table-overflow';
       const tableEl = isEditMode
-        ? buildFlattenedEditHtmlTable(tableObj.data, cardEl, headerRowCount)
+        ? buildFlattenedEditHtmlTable(tableObj.data, cardEl, headerRowCount, fileObj.fileId, tableIdx)
         : buildAutoMergedHtmlTable(tableObj.data, headerRowCount, tableObj.sourceBoundaries);
       tableOverflow.appendChild(tableEl);
 
-      cardEl.appendChild(tableHeader);
       cardEl.appendChild(tableOverflow);
     }
 
@@ -678,9 +823,29 @@
       return table;
     }
 
-    function buildFlattenedEditHtmlTable(matrix, cardEl, headerRowCount = 1) {
+    function buildFlattenedEditHtmlTable(matrix, cardEl, headerRowCount = 1, fileId = '', tableIdx = 0) {
       const table = document.createElement('table');
       if (!matrix || matrix.length === 0) return table;
+
+      const cols = matrix[0].length;
+      // 最上方加一列「刪欄勾選列」
+      const colCtrlTr = document.createElement('tr');
+      const cornerTh = document.createElement('th');
+      cornerTh.className = 'col-delete-header';
+      cornerTh.textContent = '刪欄↓';
+      colCtrlTr.appendChild(cornerTh);
+      for (let c = 0; c < cols; c++) {
+        const th = document.createElement('th');
+        th.className = 'col-delete-header';
+        const colCb = document.createElement('input');
+        colCb.type = 'checkbox';
+        colCb.className = 'col-delete-cb edit-col-cb';
+        colCb.dataset.colIndex = c;
+        colCb.title = `勾選刪除第 ${c + 1} 欄`;
+        th.appendChild(colCb);
+        colCtrlTr.appendChild(th);
+      }
+      table.appendChild(colCtrlTr);
 
       matrix.forEach((rowArray, rIdx) => {
         const tr = document.createElement('tr');
@@ -689,7 +854,7 @@
           const chkAll = document.createElement('input');
           chkAll.type = 'checkbox';
           chkAll.className = 'edit-col-cb';
-          chkAll.title = '全選';
+          chkAll.title = '全選資料列';
           chkAll.addEventListener('change', (e) => {
             cardEl.querySelectorAll('.row-delete-cb').forEach(cb => cb.checked = e.target.checked);
           });
@@ -704,9 +869,14 @@
         }
         tr.appendChild(cellCheck);
 
-        rowArray.forEach(text => {
+        rowArray.forEach((text, cIdx) => {
           const cell = document.createElement(rIdx < headerRowCount ? 'th' : 'td');
           cell.textContent = text;
+          cell.contentEditable = 'true';
+          cell.dataset.editFileId = fileId;
+          cell.dataset.editTableIdx = tableIdx;
+          cell.dataset.editRow = rIdx;
+          cell.dataset.editCol = cIdx;
           tr.appendChild(cell);
         });
         table.appendChild(tr);
@@ -733,6 +903,16 @@
       renderTableCardContents(card, fileObj, fileObj.tables[tableIdx], tableIdx, isEditMode);
     }
 
+    function pushUndoSnapshot(fileId, tableIdx, tableObj) {
+      const undoKey = `${fileId}:${tableIdx}`;
+      if (!state.undoStacks[undoKey]) state.undoStacks[undoKey] = [];
+      state.undoStacks[undoKey].push({
+        data: structuredClone(tableObj.data),
+        sourceBoundaries: tableObj.sourceBoundaries ? [...tableObj.sourceBoundaries] : null,
+      });
+      if (state.undoStacks[undoKey].length > 15) state.undoStacks[undoKey].shift();
+    }
+
     async function deleteSelectedRows(fileId, tableIdx) {
       const fileObj = findFile(fileId);
       if (!fileObj) return;
@@ -746,20 +926,157 @@
       }
       if (!await showConfirm(`確定要刪除這 ${checkedBoxes.length} 列資料嗎？`, '刪除確認')) return;
 
-      const undoKey = `${fileId}:${tableIdx}`;
-      if (!state.undoStacks[undoKey]) state.undoStacks[undoKey] = [];
-      state.undoStacks[undoKey].push(structuredClone(tableObj.data));
-      if (state.undoStacks[undoKey].length > 10) state.undoStacks[undoKey].shift();
+      pushUndoSnapshot(fileId, tableIdx, tableObj);
 
       const targetIndices = Array.from(checkedBoxes)
-        .map(cb => parseInt(cb.dataset.rowIndex))
+        .map(cb => parseInt(cb.dataset.rowIndex, 10))
         .sort((a, b) => b - a);
       targetIndices.forEach(idx => tableObj.data.splice(idx, 1));
+      if (tableObj.sourceBoundaries && tableObj.sourceBoundaries.length > 0) {
+        tableObj.sourceBoundaries = tableObj.sourceBoundaries
+          .map(b => b - targetIndices.filter(idx => idx < b).length)
+          .filter(b => b < tableObj.data.length);
+      }
       tableObj.rowCount = tableObj.data.length;
       renderTableCardContents(card, fileObj, tableObj, tableIdx, true);
     }
 
-    function changeHeaderRowCount(fileId, tableIdx, rawValue) {
+    async function deleteSelectedCols(fileId, tableIdx) {
+      const fileObj = findFile(fileId);
+      if (!fileObj) return;
+      const tableObj = fileObj.tables[tableIdx];
+      const card = findCard(fileId, tableIdx);
+      const checkedCols = card.querySelectorAll('.col-delete-cb:checked');
+
+      if (checkedCols.length === 0) {
+        showToast('請先在最上方「刪欄↓」勾選要刪除的欄位', 'warning');
+        return;
+      }
+      if (checkedCols.length >= tableObj.colCount) {
+        showToast('至少需保留 1 欄，無法刪除全部欄位', 'warning');
+        return;
+      }
+      if (!await showConfirm(`確定要刪除這 ${checkedCols.length} 欄嗎？`, '刪除欄位確認')) return;
+
+      pushUndoSnapshot(fileId, tableIdx, tableObj);
+
+      const colIndices = Array.from(checkedCols)
+        .map(cb => parseInt(cb.dataset.colIndex, 10))
+        .sort((a, b) => b - a);
+      tableObj.data.forEach(row => {
+        colIndices.forEach(cIdx => row.splice(cIdx, 1));
+      });
+      tableObj.colCount = tableObj.data[0]?.length || 0;
+      renderTableCardContents(card, fileObj, tableObj, tableIdx, true);
+      showToast(`已刪除 ${colIndices.length} 欄`, 'info');
+    }
+
+    function cleanTableRows(fileId, tableIdx) {
+      const fileObj = findFile(fileId);
+      if (!fileObj) return;
+      const tableObj = fileObj.tables[tableIdx];
+      const hrc = getHeaderRowCount(tableObj);
+      const seen = new Set();
+      const kept = [];
+      let removedEmpty = 0;
+      let removedDup = 0;
+      const removedIndices = [];
+
+      tableObj.data.forEach((row, rIdx) => {
+        if (rIdx < hrc) {
+          kept.push(row);
+          return;
+        }
+        const isEmpty = row.every(cell => !String(cell ?? '').trim());
+        if (isEmpty) {
+          removedEmpty++;
+          removedIndices.push(rIdx);
+          return;
+        }
+        const key = JSON.stringify(row);
+        if (seen.has(key)) {
+          removedDup++;
+          removedIndices.push(rIdx);
+          return;
+        }
+        seen.add(key);
+        kept.push(row);
+      });
+
+      if (removedIndices.length === 0) {
+        showToast('沒有偵測到空白列或重複列', 'info');
+        return;
+      }
+
+      pushUndoSnapshot(fileId, tableIdx, tableObj);
+      tableObj.data = kept;
+      if (tableObj.sourceBoundaries && tableObj.sourceBoundaries.length > 0) {
+        tableObj.sourceBoundaries = tableObj.sourceBoundaries
+          .map(b => b - removedIndices.filter(idx => idx < b).length)
+          .filter(b => b < tableObj.data.length);
+      }
+      tableObj.rowCount = tableObj.data.length;
+      const card = findCard(fileId, tableIdx);
+      renderTableCardContents(card, fileObj, tableObj, tableIdx, true);
+      showToast(`已清理 ${removedEmpty} 列空白、${removedDup} 列重複（可點擊復原）`, 'success');
+    }
+
+    function commitCellEdit(cell) {
+      const fileId = cell.dataset.editFileId;
+      const tableIdx = parseInt(cell.dataset.editTableIdx, 10);
+      const rIdx = parseInt(cell.dataset.editRow, 10);
+      const cIdx = parseInt(cell.dataset.editCol, 10);
+      const fileObj = findFile(fileId);
+      const tableObj = fileObj?.tables?.[tableIdx];
+      if (!tableObj || !tableObj.data[rIdx]) return;
+
+      const newVal = normalizeCellText(cell.textContent);
+      if (tableObj.data[rIdx][cIdx] === newVal) return;
+
+      pushUndoSnapshot(fileId, tableIdx, tableObj);
+      tableObj.data[rIdx][cIdx] = newVal;
+      cell.textContent = newVal;
+
+      // 確保編輯模式內出現「復原」按鈕
+      const card = findCard(fileId, tableIdx);
+      if (card && !card.querySelector('[data-action="undo-delete"]')) {
+        const rightGroup = card.querySelector('.table-header .btn-group');
+        rightGroup?.prepend(makeBtn('↩️ 復原', 'btn-secondary', 'undo-delete', fileId, tableIdx));
+      }
+    }
+
+    function applyTableFilter(inputEl) {
+      const fileId = inputEl.dataset.fileId;
+      const tableIdx = parseInt(inputEl.dataset.tableIdx, 10);
+      const fileObj = findFile(fileId);
+      const tableObj = fileObj?.tables?.[tableIdx];
+      const card = findCard(fileId, tableIdx);
+      if (!tableObj || !card) return;
+
+      const keyword = inputEl.value.trim().toLowerCase();
+      const hrc = getHeaderRowCount(tableObj);
+      const trs = card.querySelectorAll('.table-overflow table tr');
+      let matched = 0;
+      let total = 0;
+
+      trs.forEach((tr, rIdx) => {
+        if (rIdx < hrc) {
+          tr.style.display = '';
+          return;
+        }
+        total++;
+        const show = !keyword || (tr.textContent || '').toLowerCase().includes(keyword);
+        tr.style.display = show ? '' : 'none';
+        if (show) matched++;
+      });
+
+      const countSpan = card.querySelector('.table-search-count');
+      if (countSpan) {
+        countSpan.textContent = keyword ? `符合 ${matched} / ${total} 列` : '';
+      }
+    }
+
+    function changeHeaderRowCount(fileId, tableIdx, rawValue, inputEl = null) {
       const fileObj = findFile(fileId);
       if (!fileObj) return;
       const tableObj = fileObj.tables[tableIdx];
@@ -767,6 +1084,7 @@
       const maxAllowed = Math.max(1, tableObj.data.length - 1);
       const parsed = parseInt(rawValue, 10);
       const value = Math.max(1, Math.min(maxAllowed, isNaN(parsed) ? 1 : parsed));
+      if (inputEl) inputEl.value = String(value);
       if (value === tableObj.headerRowCount) return;
       tableObj.headerRowCount = value;
       const card = findCard(fileId, tableIdx);
@@ -781,11 +1099,15 @@
       const fileObj = findFile(fileId);
       if (!fileObj) return;
       const tableObj = fileObj.tables[tableIdx];
-      tableObj.data = stack.pop();
+      const snapshot = stack.pop();
+      tableObj.data = snapshot.data;
+      tableObj.sourceBoundaries = snapshot.sourceBoundaries;
       tableObj.rowCount = tableObj.data.length;
+      tableObj.colCount = tableObj.data[0]?.length || 0;
       const card = findCard(fileId, tableIdx);
-      renderTableCardContents(card, fileObj, tableObj, tableIdx, false);
-      showToast(`已復原刪除（剩 ${stack.length} 步可復原）`, 'info');
+      const isEditMode = card ? card.classList.contains('editing-status') : false;
+      renderTableCardContents(card, fileObj, tableObj, tableIdx, isEditMode);
+      showToast(`已復原變更（剩 ${stack.length} 步可復原）`, 'info');
     }
 
     async function removeFile(fileId) {
@@ -811,7 +1133,9 @@
     function clearAll() {
       state.files = [];
       state.fileCounter = 0;
+      state.mergeCounter = 0;
       state.undoStacks = {};
+      clearMergeOrder();
       const tabsHeader = document.getElementById('tabs-header');
       tabsHeader.innerHTML = '';
       tabsHeader.classList.add('hidden');
@@ -836,13 +1160,15 @@
       let hasData = false;
 
       state.files.forEach(f => {
-        if (f.fileId === 'merged_tab') return;
+        if (f.isMerged) return;
         f.tables.forEach((t, idx) => {
           hasData = true;
           if (!tablesByCol[t.colCount]) tablesByCol[t.colCount] = [];
+          const headerPreview = (t.data?.[0] || []).filter(Boolean).join(' ｜ ');
           tablesByCol[t.colCount].push({
             fileId: f.fileId, fileName: f.fileName, tableIdx: idx,
             rows: t.rowCount, tableNum: t.tableIndex, headerRowCount: getHeaderRowCount(t),
+            title: t.title || '', headerPreview,
           });
         });
       });
@@ -907,8 +1233,15 @@
         title.textContent = item.fileName;
         const desc = document.createElement('span');
         desc.className = 'merge-item-desc';
-        desc.textContent = `表格 ${item.tableNum} (包含 ${item.rows} 列資料，標題 ${item.headerRowCount} 列)`;
+        desc.textContent = `表格 ${item.tableNum}${item.title ? `（${item.title}）` : ''} — ${item.rows} 列，標題 ${item.headerRowCount} 列`;
         info.append(title, desc);
+        if (item.headerPreview) {
+          const preview = document.createElement('span');
+          preview.className = 'merge-item-preview';
+          preview.textContent = `欄位：${item.headerPreview}`;
+          preview.title = item.headerPreview;
+          info.appendChild(preview);
+        }
         row.append(cb, info);
         groupDiv.appendChild(row);
       });
@@ -972,12 +1305,22 @@
       }
 
       const allSame = hrcValues.every(h => h === maxHrc);
+      const firstTable = findFile(order[0].fileId)?.tables?.[order[0].tableIdx];
+      const refHeader = firstTable ? JSON.stringify(firstTable.data.slice(0, maxHrc)) : '';
+      const headerTextMismatch = order.slice(1).some(item => {
+        const t = findFile(item.fileId)?.tables?.[item.tableIdx];
+        return t && JSON.stringify(t.data.slice(0, maxHrc)) !== refHeader;
+      });
+
       const num = document.createElement('b');
       num.textContent = maxHrc;
 
-      if (allSame) {
-        infoText.append('✅ 已偵測標題 ', num, ' 列（所有表格標題列數一致）');
+      if (allSame && !headerTextMismatch) {
+        infoText.append('✅ 已偵測標題 ', num, ' 列（所有表格標題列數與文字完全一致）');
         infoText.style.color = '#059669';
+      } else if (allSame && headerTextMismatch) {
+        infoText.append('⚠️ 標題列數一致（', num, ' 列），但部分表格的標題文字不完全相同，請確認是否為同類資料');
+        infoText.style.color = '#d97706';
       } else {
         const lessNames = order
           .map((item, i) => ({ item, hrc: hrcValues[i] }))
@@ -1003,10 +1346,12 @@
         return;
       }
 
-      // 合併結果的標題列數以第 1 張表為準（第 1 張的 header 會被完整保留）。
-      const firstFile = findFile(order[0].fileId);
-      const firstTable = firstFile?.tables?.[order[0].tableIdx];
-      const headerRowCount = firstTable ? getHeaderRowCount(firstTable) : 1;
+      // 標題列數取所有選取表的最大值，與提示文字及 MCP 版一致：
+      // 避免偵測較少的表把 sub-header 漏跳成資料列。
+      const headerRowCount = Math.max(...order.map(item => {
+        const t = findFile(item.fileId)?.tables?.[item.tableIdx];
+        return t ? getHeaderRowCount(t) : 1;
+      }));
 
       const mergedData = [];
       const sourceBoundaries = [];
@@ -1022,10 +1367,7 @@
           sourceNames.push(fileObj.fileName);
           mergedData.push(...structuredClone(tableObj.data));
         } else {
-          // 各表使用「自己」的 headerRowCount 跳過自己的標題列。
-          // 個別表格的 hrc 由 user 在卡片標題列調整；mergeHeaderInfo 已會在
-          // hrc 不一致時警告，避免使用者誤合不同結構的表格。
-          const skipCount = getHeaderRowCount(tableObj);
+          const skipCount = headerRowCount;
           if (skipCount < tableObj.data.length) {
             sourceBoundaries.push(mergedData.length);
             sourceNames.push(fileObj.fileName);
@@ -1056,18 +1398,19 @@
     }
 
     function renderMergedResultTab(mergedData, sourceCount, headerRowCount, sourceBoundaries = null) {
-      document.getElementById('btn_merged_tab')?.remove();
-      document.getElementById('pane_merged_tab')?.remove();
+      const mergeNum = ++state.mergeCounter;
+      const mergedId = `merged_tab_${mergeNum}`;
+      const mergedName = mergeNum === 1 ? '合併結果' : `合併結果 #${mergeNum}`;
 
       const tabsHeader = document.getElementById('tabs-header');
       const tabBtn = document.createElement('button');
       tabBtn.className = 'tab-btn';
-      tabBtn.id = 'btn_merged_tab';
+      tabBtn.id = `btn_${mergedId}`;
       tabBtn.dataset.action = 'switch-tab';
-      tabBtn.dataset.fileId = 'merged_tab';
+      tabBtn.dataset.fileId = mergedId;
 
       const label = document.createElement('span');
-      label.textContent = '⭐ 合併結果';
+      label.textContent = `⭐ ${mergedName}`;
       label.style.color = '#d97706';
       tabBtn.appendChild(label);
 
@@ -1075,7 +1418,7 @@
       closeBtn.className = 'tab-close';
       closeBtn.textContent = '✕';
       closeBtn.dataset.action = 'remove-file';
-      closeBtn.dataset.fileId = 'merged_tab';
+      closeBtn.dataset.fileId = mergedId;
       closeBtn.title = '移除合併結果';
       tabBtn.appendChild(closeBtn);
 
@@ -1083,7 +1426,7 @@
 
       const tabPane = document.createElement('div');
       tabPane.className = 'tab-pane';
-      tabPane.id = 'pane_merged_tab';
+      tabPane.id = `pane_${mergedId}`;
 
       const card = document.createElement('div');
       card.className = 'table-card';
@@ -1100,17 +1443,15 @@
         sourceBoundaries,
       };
 
-      const mergedObj = { fileId: 'merged_tab', fileName: '合併結果', tables: [tableObj] };
+      const mergedObj = { fileId: mergedId, fileName: mergedName, isMerged: true, tables: [tableObj] };
 
       renderTableCardContents(card, mergedObj, tableObj, 0, false);
       tabPane.appendChild(card);
       document.getElementById('tabs-content').appendChild(tabPane);
 
-      const existingIdx = state.files.findIndex(f => f.fileId === 'merged_tab');
-      if (existingIdx > -1) state.files[existingIdx] = mergedObj;
-      else state.files.push(mergedObj);
+      state.files.push(mergedObj);
 
-      switchTab('merged_tab');
+      switchTab(mergedId);
       showToast(`成功跨檔合併 ${sourceCount} 張表格！（標題 ${headerRowCount} 列，共 ${mergedData.length} 列）`, 'success');
     }
 
@@ -1126,7 +1467,7 @@
     }
 
     function exportFilename(fileObj, tableObj, ext) {
-      if (fileObj.fileId === 'merged_tab') return `跨檔合併結果.${ext}`;
+      if (fileObj.isMerged) return `跨檔${sanitizeFilename(fileObj.fileName)}.${ext}`;
       return `${sanitizeFilename(fileObj.fileName)}_表格_${tableObj.tableIndex}.${ext}`;
     }
 
@@ -1185,7 +1526,7 @@
       if (!fileObj || !fileObj.tables[tableIdx]) return;
       const tableObj = fileObj.tables[tableIdx];
       // 加 UTF-8 BOM 讓 Excel 打開不會亂碼
-      const blob = new Blob(['﻿', tableToCsv(tableObj.data)], { type: 'text/csv;charset=utf-8;' });
+      const blob = new Blob(['\uFEFF', tableToCsv(tableObj.data)], { type: 'text/csv;charset=utf-8;' });
       downloadBlob(blob, exportFilename(fileObj, tableObj, 'csv'));
     }
 
@@ -1220,7 +1561,8 @@
       lines.push('| ' + headerCells.map(mdEscape).join(' | ') + ' |');
       lines.push('|' + headerCells.map(() => ' --- ').join('|') + '|');
       for (let r = hrc; r < data.length; r++) {
-        lines.push('| ' + (data[r] || []).map(mdEscape).join(' | ') + ' |');
+        const row = Array.from({ length: cols }, (_, c) => data[r]?.[c] ?? '');
+        lines.push('| ' + row.map(mdEscape).join(' | ') + ' |');
       }
       return lines.join('\n') + '\n';
     }
@@ -1232,6 +1574,42 @@
       const md = tableToMarkdown(tableObj.data, getHeaderRowCount(tableObj));
       const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
       downloadBlob(blob, exportFilename(fileObj, tableObj, 'md'));
+    }
+
+    // ===== 剪貼簿複製（TSV / Markdown） =====
+    function tableToTsv(data) {
+      return data
+        .map(row => row.map(v => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'))
+        .join('\n');
+    }
+
+    async function copyTextToClipboard(text, label) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`已複製 ${label} 到剪貼簿`, 'success');
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast(`已複製 ${label} 到剪貼簿`, 'success');
+      }
+    }
+
+    function copyTableAsTsv(fileId, tableIdx) {
+      const tableObj = findFile(fileId)?.tables?.[tableIdx];
+      if (!tableObj) return;
+      copyTextToClipboard(tableToTsv(tableObj.data), 'TSV（可直接貼入 Excel）');
+    }
+
+    function copyTableAsMarkdown(fileId, tableIdx) {
+      const tableObj = findFile(fileId)?.tables?.[tableIdx];
+      if (!tableObj) return;
+      copyTextToClipboard(tableToMarkdown(tableObj.data, getHeaderRowCount(tableObj)), 'Markdown');
     }
 
     function exportAllData() {
@@ -1246,7 +1624,11 @@
       'edit-mode':          (el) => switchCardMode(el.dataset.fileId, +el.dataset.tableIdx, true),
       'exit-edit':          (el) => switchCardMode(el.dataset.fileId, +el.dataset.tableIdx, false),
       'delete-rows':        (el) => deleteSelectedRows(el.dataset.fileId, +el.dataset.tableIdx),
+      'delete-cols':        (el) => deleteSelectedCols(el.dataset.fileId, +el.dataset.tableIdx),
+      'clean-rows':         (el) => cleanTableRows(el.dataset.fileId, +el.dataset.tableIdx),
       'undo-delete':        (el) => undoDelete(el.dataset.fileId, +el.dataset.tableIdx),
+      'copy-tsv':           (el) => copyTableAsTsv(el.dataset.fileId, +el.dataset.tableIdx),
+      'copy-md':            (el) => copyTableAsMarkdown(el.dataset.fileId, +el.dataset.tableIdx),
       'export-json':        (el) => exportSingleTable(el.dataset.fileId, +el.dataset.tableIdx),
       'export-csv':         (el) => exportTableToCsv(el.dataset.fileId, +el.dataset.tableIdx),
       'export-md':          (el) => exportTableToMarkdown(el.dataset.fileId, +el.dataset.tableIdx),
@@ -1254,6 +1636,8 @@
       'export-docx':        (el) => exportTableToRealDocx(el.dataset.fileId, +el.dataset.tableIdx),
       'select-all-group':   (el) => setAllInGroup(el.closest('.col-group'), true),
       'deselect-all-group': (el) => setAllInGroup(el.closest('.col-group'), false),
+      'move-merge-up':      (el, e) => { e.preventDefault(); e.stopPropagation(); moveInMergeOrder(el.dataset.fileId, +el.dataset.tableIdx, -1); },
+      'move-merge-down':    (el, e) => { e.preventDefault(); e.stopPropagation(); moveInMergeOrder(el.dataset.fileId, +el.dataset.tableIdx, 1); },
     };
 
     function handleDelegatedClick(e) {
@@ -1271,6 +1655,7 @@
       dropZone.addEventListener('click', () => fileInput.click());
       fileInput.addEventListener('change', (e) => {
         if (e.target.files.length > 0) handleFiles(e.target.files);
+        e.target.value = '';
       });
 
       ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
@@ -1294,6 +1679,14 @@
       document.getElementById('openMergeHubBtn').addEventListener('click', openMergeModal);
       document.getElementById('mergeCancelBtn').addEventListener('click', closeMergeModal);
       document.getElementById('mergeExecuteBtn').addEventListener('click', executeMergeFromModal);
+      document.getElementById('mergeModal').addEventListener('click', (e) => {
+        if (e.target.id === 'mergeModal') closeMergeModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !document.getElementById('mergeModal').classList.contains('hidden')) {
+          closeMergeModal();
+        }
+      });
 
       // 統一委派點擊事件
       document.getElementById('tabs-header').addEventListener('click', handleDelegatedClick);
@@ -1304,8 +1697,22 @@
       document.getElementById('tabs-content').addEventListener('change', (e) => {
         const t = e.target;
         if (t && t.dataset && t.dataset.action === 'change-hrc') {
-          changeHeaderRowCount(t.dataset.fileId, +t.dataset.tableIdx, t.value);
+          changeHeaderRowCount(t.dataset.fileId, +t.dataset.tableIdx, t.value, t);
         }
+      });
+
+      // 即時關鍵字篩選資料列
+      document.getElementById('tabs-content').addEventListener('input', (e) => {
+        const t = e.target;
+        if (t && t.dataset && t.dataset.action === 'filter-table') {
+          applyTableFilter(t);
+        }
+      });
+
+      // 編輯模式儲存格 inline edit 失焦寫回
+      document.getElementById('tabs-content').addEventListener('focusout', (e) => {
+        const cell = e.target.closest?.('[data-edit-file-id]');
+        if (cell) commitCellEdit(cell);
       });
 
       // 合併視窗的勾選變更：強制群組互斥 + 更新標題列資訊

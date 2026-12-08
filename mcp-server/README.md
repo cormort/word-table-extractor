@@ -1,13 +1,18 @@
 # word-table-extractor MCP server
 
-把 [Word 表格提取與多檔合併工具](../Word%20%E8%A1%A8%E6%A0%BC%E6%8F%90%E5%8F%96%E8%88%87%E5%A4%9A%E6%AA%94%E5%90%88%E4%BD%B5%E5%B7%A5%E5%85%B7.html) 的核心邏輯包成 MCP server，讓支援 Model Context Protocol 的 AI agent（Claude Desktop、Claude Code、Cline …）可以直接呼叫表格抽取與合併功能。
+把 [Word 表格提取與多檔合併工具](../index.html) 的核心邏輯包成 MCP server，讓支援 Model Context Protocol 的 AI agent（Claude Desktop、Claude Code、Cline …）可以直接呼叫表格抽取、合併與格式轉換功能。
 
 ## 提供的工具
 
 | 工具 | 輸入 | 輸出 |
 |---|---|---|
-| `extract_tables` | `docxPath: string` | `{ fileName, tableCount, tables: [...] }` |
-| `merge_tables` | `tables: TableObj[]`（≥2）、選填 `headerRowCount` | `mergedTable: TableObj`（含 `sourceBoundaries`）|
+| `extract_tables` | `docxPath`、選填 `previewRows` | `{ fileName, filePath, tableCount, tables: [...] }` |
+| `extract_tables_batch` | `paths: string[]`（檔案或資料夾）、選填 `previewRows` | `{ files: [...], errors: [...] }` |
+| `merge_docx_tables` | `sources: [{ docxPath, tableIndex, sourceName? }]`、選填 `addSourceColumn`、`outputPath` | 合併結果或寫檔摘要（不需將大表經由 LLM context 傳遞） |
+| `merge_tables` | `tables: TableObj[]`（≥2）、選填 `headerRowCount`、`sourceNames` | `{ table: TableObj, warnings: string[] }` |
+| `table_to_csv` | `table: TableObj`、選填 `includeBom` | CSV 純文字（CRLF） |
+| `table_to_markdown` | `table: TableObj` | GFM Markdown 表格文字 |
+| `export_table_to_file` | `table: TableObj`、`outputPath`、選填 `format`、`includeBom` | `{ outputPath, format, bytes }` |
 
 `TableObj` 結構：
 
@@ -50,7 +55,7 @@ node dist/index.js
   "mcpServers": {
     "word-table-extractor": {
       "command": "node",
-      "args": ["/Users/你/Dev/Work/word-to-json/mcp-server/dist/index.js"]
+      "args": ["/path/to/word-table-extractor/mcp-server/dist/index.js"]
     }
   }
 }
@@ -76,7 +81,7 @@ node dist/index.js
 ## 注意事項
 
 - `extract_tables` 只接受**本機檔案路徑**。若你的 agent 是雲端執行的，請先把檔案放到本機。
-- `merge_tables` 不檢查 `colCount` 是否一致，呼叫端應自行確保語義上可合併。寬度不同會以最大寬度補空字串。
+- `merge_tables` 會強制檢查所有表的 `colCount` 必須一致（不一致會直接回報錯誤）；若 `headerRowCount` 或 header 文字不一致則會附帶 `warnings` 提醒呼叫端確認。
 - stdout 只用於 JSON-RPC，debug 訊息一律走 stderr。
 
 ## 開發
